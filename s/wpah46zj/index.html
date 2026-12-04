@@ -1,0 +1,72 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow, noarchive">
+<meta name="referrer" content="no-referrer">
+<title>Scrapbook</title>
+<style>
+  html, body { height: 100%; margin: 0; }
+  body { display: grid; place-items: center; background: #1d1b22; color: #f3eee6; font: 17px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  form { width: min(340px, 86vw); text-align: center; }
+  h1 { font-size: 22px; font-weight: 600; margin: 0 0 6px; }
+  p { margin: 0 0 18px; color: #bdb5c9; font-size: 15px; }
+  input { box-sizing: border-box; width: 100%; padding: 12px 14px; border-radius: 10px; border: 1px solid #4a4456; background: #2a2731; color: inherit; font: inherit; }
+  input:focus { outline: 2px solid #c9a7ff; outline-offset: 1px; }
+  button { margin-top: 12px; width: 100%; padding: 12px; border: 0; border-radius: 10px; background: #c9a7ff; color: #1d1b22; font: inherit; font-weight: 600; cursor: pointer; }
+  button:disabled { opacity: .6; cursor: default; }
+  #msg { min-height: 1.5em; margin: 12px 0 0; }
+</style>
+</head>
+<body>
+<form id="f" autocomplete="off">
+  <h1>A scrapbook</h1>
+  <p>This one's private. Type the password to open it.</p>
+  <input id="pw" type="password" aria-label="Password" placeholder="Password" autofocus>
+  <button id="go">Open</button>
+  <p id="msg" role="status"></p>
+</form>
+<script>
+(function () {
+  var ITER = 600000, KEEP = 'scrapbook:' + location.pathname;
+  var f = document.getElementById('f'), pw = document.getElementById('pw'), go = document.getElementById('go'), msg = document.getElementById('msg');
+  var data = null;
+  function say(t) { msg.textContent = t; }
+  async function open(password, quiet) {
+    go.disabled = true; say('Opening...');
+    try {
+      if (!data) {
+        var r = await fetch('data.bin', { cache: 'no-cache' });
+        if (!r.ok) throw new Error('fetch');
+        data = new Uint8Array(await r.arrayBuffer());
+      }
+      var enc = new TextEncoder();
+      var base = await crypto.subtle.importKey('raw', enc.encode(password), 'PBKDF2', false, ['deriveKey']);
+      var key = await crypto.subtle.deriveKey({ name: 'PBKDF2', salt: data.slice(0, 16), iterations: ITER, hash: 'SHA-256' }, base, { name: 'AES-GCM', length: 256 }, false, ['decrypt']);
+      var plain;
+      try { plain = new Uint8Array(await crypto.subtle.decrypt({ name: 'AES-GCM', iv: data.slice(16, 28) }, key, data.slice(28))); }
+      catch (e) { go.disabled = false; say(quiet ? '' : "That's not it. Try again."); pw.select(); return; }
+      try { localStorage.setItem(KEEP, password); } catch (e) {}
+      if (location.hash) history.replaceState(null, '', location.pathname + location.search);
+      var hl = new DataView(plain.buffer).getUint32(0, true);
+      var head = JSON.parse(new TextDecoder().decode(plain.subarray(4, 4 + hl)));
+      var off = 4 + hl, html = head.html;
+      head.files.forEach(function (x) {
+        var url = URL.createObjectURL(new Blob([plain.subarray(off, off + x.len)], { type: x.type }));
+        off += x.len;
+        html = html.split('img/' + x.name).join(url);
+      });
+      var doc = new DOMParser().parseFromString(html, 'text/html');
+      document.replaceChild(document.adoptNode(doc.documentElement), document.documentElement);
+      window.scrollTo(0, 0);
+    } catch (e) { go.disabled = false; say("It didn't load. Check your connection and try again."); }
+  }
+  f.addEventListener('submit', function (e) { e.preventDefault(); if (pw.value) open(pw.value); });
+  var fromLink = /^#pw=/.test(location.hash) ? decodeURIComponent(location.hash.slice(4)) : '';
+  var kept = ''; try { kept = localStorage.getItem(KEEP) || ''; } catch (e) {}
+  if (fromLink || kept) open(fromLink || kept, !fromLink);
+})();
+</script>
+</body>
+</html>
